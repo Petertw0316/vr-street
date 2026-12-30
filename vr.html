@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>VR 街景猜地點</title>
+<style>
+  :root{--ink:#10211c;--panel:#f6f4ea;--line:#cfcbb8;--sign:#ffc83d;--green:#0f6b4f;--muted:#5d665f;--bad:#a8321f}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0c1613;color:var(--ink);font:16px/1.6 system-ui,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+  canvas#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  [hidden]{display:none!important}
+  #setup{position:fixed;inset:0;overflow:auto;padding:24px 16px 40px}
+  .card{max-width:620px;margin:0 auto;background:var(--panel);border-radius:14px;padding:26px 26px 22px}
+  h1{font-size:1.7rem;line-height:1.25;margin:0 0 4px}
+  .lead{margin:0 0 20px;color:var(--muted)}
+  label.f{display:block;font-weight:600;margin:16px 0 6px}
+  input[type=text],input[type=password],select,textarea{width:100%;font:inherit;padding:11px 12px;border:1.5px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+  textarea{min-height:110px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.86rem}
+  .row{display:flex;gap:12px;flex-wrap:wrap}.row>*{flex:1 1 170px}
+  .check{display:flex;gap:9px;align-items:flex-start;margin-top:10px;font-size:.94rem}
+  .check input{width:20px;height:20px;margin:2px 0 0;flex:none}
+  button{font:inherit;font-weight:650;min-height:48px;padding:10px 18px;border-radius:9px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+  button.primary{background:var(--sign);border-color:var(--sign)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  :focus-visible{outline:3px solid var(--green);outline-offset:2px}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:22px}.actions button{flex:1 1 150px}
+  .note{font-size:.88rem;color:var(--muted);margin:8px 0 0}
+  #diag{margin:12px 0 0;padding:0;list-style:none;font-size:.92rem}
+  #diag li{padding:5px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+  #diag .ok{color:var(--green)}#diag .no{color:var(--bad)}
+  #bar{position:fixed;top:12px;left:12px;right:12px;display:flex;gap:8px;align-items:center;pointer-events:none}
+  #bar>*{pointer-events:auto}#bar button{background:var(--panel);border-color:var(--panel)}#bar button.primary{background:var(--sign);border-color:var(--sign)}
+  #bar a{margin-left:auto;color:#fff;background:#0c1613cc;padding:6px 10px;border-radius:6px;font-size:.82rem}
+  #toast{position:fixed;left:50%;top:74px;transform:translateX(-50%);max-width:min(92vw,560px);background:#0c1613ee;color:#fff;padding:10px 16px;border-radius:8px;font-size:.95rem;overflow-wrap:anywhere}
+</style>
+<!-- Three.js 由 CDN 載入，因此本檔案不需要任何建置步驟 -->
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js"}}</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<main id="setup"><div class="card">
+  <h1>VR 街景猜地點</h1>
+  <p class="lead">站進 360° 街景，看看四周，在地圖上猜你在哪裡。</p>
+
+  <label class="f" for="key">Google Maps API 金鑰（需啟用 Map Tiles API）</label>
+  <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="貼上金鑰；留空會進入示範模式">
+  <label class="check"><input id="remember" type="checkbox" checked><span>記住金鑰（只存在這台裝置的瀏覽器裡）</span></label>
+  <label class="check"><input id="showKey" type="checkbox"><span>顯示金鑰</span></label>
+
+  <div class="row">
+    <div><label class="f" for="set">題庫</label><select id="set"></select></div>
+    <div><label class="f" for="rounds">題數</label><select id="rounds"><option>3</option><option selected>5</option><option>10</option></select></div>
+    <div><label class="f" for="quality">畫質</label><select id="quality"><option value="4" selected>高</option><option value="3">省流量</option></select></div>
+  </div>
+
+  <p class="note">每題圖磚用量：高約 91–128 張，省流量約 28–32 張。</p>
+
+  <div id="customBox" hidden>
+    <label class="f" for="json">自訂題庫 JSON</label>
+    <textarea id="json" spellcheck="false" placeholder='[{"lat":45.6420,"lng":25.5890,"name":"布拉索夫"}]'></textarea>
+    <input id="file" type="file" accept=".json,application/json" aria-label="匯入 JSON 檔">
+    <p class="note" id="jsonInfo">也接受含 customCoordinates 的匯出檔。</p>
+  </div>
+
+  <label class="check"><input id="moving" type="checkbox"><span>移動功能（實驗）：在地面顯示通往鄰近街景的箭頭</span></label>
+  <label class="check"><input id="level" type="checkbox" checked><span>水平校正（依 tilt／roll；若畫面反而更歪請取消）</span></label>
+
+  <div class="actions">
+    <button class="primary" id="setupVR">Enter VR</button>
+    <button id="startFlat">在螢幕上玩</button>
+    <button id="testKey">測試金鑰</button>
+  </div>
+  <p class="note" id="xrNote"></p>
+  <ul id="diag"></ul>
+</div></main>
+
+<div id="bar" hidden>
+  <button class="primary" id="gameVR">Enter VR</button>
+  <button id="toSetup">設定</button>
+  <a id="report" target="_blank" rel="noopener" hidden>回報影像問題</a>
+</div>
+<div id="toast" role="status" hidden></div>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ───────────────────────── 1. 設定與題庫 ───────────────────────── */
+const CONFIG = {
+  searchRadius: 1500,      // 以座標找最近全景的半徑（公尺）
+  worldScaleKm: 14916.862, // 計分尺度（世界地圖）
+  maxParallel: 12,         // 同時下載的圖磚數
+  uploadsPerFrame: 2,      // 每幀最多上傳到 GPU 的圖磚數，避免 VR 掉幀
+  snapTurnDeg: 30,
+};
+
+// 想加題庫：在這裡加一組，或用頁面上的 JSON 匯入。scaleKm 可省略（自動取題庫範圍的對角線）。
+const SETS = {
+  world: { name: '世界 20 題', scaleKm: CONFIG.worldScaleKm, locations: [
+    { lat: 48.8530, lng:   2.3700, name: '法國 巴黎' },
+    { lat: 36.1461, lng: 137.2522, name: '日本 高山' },
+    { lat: 35.8150, lng: 127.1500, name: '韓國 全州' },
+    { lat: 18.7880, lng:  98.9860, name: '泰國 清邁' },
+    { lat: -7.7930, lng: 110.3660, name: '印尼 日惹' },
+    { lat:-23.6980, lng: 133.8807, name: '澳洲 愛麗斯泉' },
+    { lat:-45.0310, lng: 168.6620, name: '紐西蘭 皇后鎮' },
+    { lat:-33.9360, lng:  18.8610, name: '南非 斯泰倫博斯' },
+    { lat: -1.2860, lng:  36.8250, name: '肯亞 奈洛比' },
+    { lat: 14.6930, lng: -17.4470, name: '塞內加爾 達卡' },
+    { lat: 46.7700, lng:  23.5900, name: '羅馬尼亞 克盧日－納波卡' },
+    { lat: 50.0610, lng:  19.9370, name: '波蘭 克拉科夫' },
+    { lat: 69.6500, lng:  18.9560, name: '挪威 特羅姆瑟' },
+    { lat: 37.3890, lng:  -5.9850, name: '西班牙 塞維亞' },
+    { lat: 65.6830, lng: -18.0900, name: '冰島 阿庫雷里' },
+    { lat: 46.8120, lng: -71.2150, name: '加拿大 魁北克市' },
+    { lat: 35.6870, lng:-105.9380, name: '美國 聖塔菲' },
+    { lat: 17.0610, lng: -96.7250, name: '墨西哥 瓦哈卡' },
+    { lat:-13.5170, lng: -71.9780, name: '秘魯 庫斯科' },
+    { lat:-25.4300, lng: -49.2710, name: '巴西 庫里奇巴' },
+  ]},
+  romania: { name: '羅馬尼亞練習 12 題', locations: [
+    { lat: 46.7700, lng: 23.5900, name: 'Cluj-Napoca' }, { lat: 45.6420, lng: 25.5890, name: 'Brașov' },
+    { lat: 45.7970, lng: 24.1520, name: 'Sibiu' },       { lat: 47.1580, lng: 27.5860, name: 'Iași' },
+    { lat: 45.7540, lng: 21.2260, name: 'Timișoara' },   { lat: 44.1730, lng: 28.6380, name: 'Constanța' },
+    { lat: 44.3190, lng: 23.7970, name: 'Craiova' },     { lat: 47.6510, lng: 26.2550, name: 'Suceava' },
+    { lat: 45.1780, lng: 28.8040, name: 'Tulcea' },      { lat: 47.6590, lng: 23.5680, name: 'Baia Mare' },
+    { lat: 45.0340, lng: 23.2750, name: 'Târgu Jiu' },   { lat: 46.5670, lng: 26.9140, name: 'Bacău' },
+  ]},
+};
+
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const rad = THREE.MathUtils.degToRad;
+const store = {
+  get(k){ try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v){ try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
+};
+
+function normalizeSet(raw, name = '自訂題庫') {
+  const list = Array.isArray(raw) ? raw : raw?.locations ?? raw?.customCoordinates;
+  if (!Array.isArray(list)) throw new Error('找不到座標陣列（可用 [...]、{"locations":[...]} 或 {"customCoordinates":[...]}）');
+  const num = v => (v === null || v === undefined || v === '') ? NaN : Number(v);
+  const locations = list.map(o => ({
+    lat: num(o?.lat ?? o?.latitude), lng: num(o?.lng ?? o?.lon ?? o?.longitude),
+    name: o?.name ?? '', panoId: o?.panoId || undefined,
+    heading: Number.isFinite(num(o?.heading)) ? num(o.heading) : undefined,
+  })).filter(o => Math.abs(o.lat) <= 90 && Math.abs(o.lng) <= 180);
+  if (!locations.length) throw new Error('沒有任何有效座標');
+  return { name: raw?.name || name, scaleKm: Number(raw?.scaleKm) || undefined, locations };
+}
+
+/* ───────────────────────── 2. 距離與計分 ───────────────────────── */
+function distanceKm(a, b) {
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371.0088 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+function setScale(set) {
+  if (set.scaleKm) return set.scaleKm;
+  const la = set.locations.map(l => l.lat), ln = set.locations.map(l => l.lng);
+  const d = distanceKm({ lat: Math.min(...la), lng: Math.min(...ln) }, { lat: Math.max(...la), lng: Math.max(...ln) });
+  return clamp(d, 50, CONFIG.worldScaleKm);
+}
+// 玩家社群歸納的 GeoGuessr 公式：5000·e^(−10·距離／地圖對角線)
+const scoreFor = (km, scale) => km < 0.025 ? 5000 : Math.round(5000 * Math.exp(-10 * km / scale));
+const fmtKm = km => (km < 10 ? km.toFixed(2) : km < 100 ? km.toFixed(1) : Math.round(km).toLocaleString('en-US')) + ' 公里';
+
+/* ───────────────────────── 3. Google Map Tiles API ───────────────────────── */
+class GoogleTiles {
+  constructor(key) { this.key = key; this.sessions = {}; }
+  async request(path, params = {}, init) {
+    const u = new URL('https://tile.googleapis.com/' + path);
+    for (const [k, v] of Object.entries({ ...params, key: this.key })) if (v !== undefined) u.searchParams.set(k, v);
+    let res;
+    try { res = await fetch(u, init); }
+    catch (e) { if (e.name === 'AbortError') throw e; throw new Error('連不上 Google（網路、CORS 或金鑰的網站限制）'); }
+    if (!res.ok) {
+      let msg = '';
+      try { msg = (await res.json()).error?.message ?? ''; } catch {}
+      throw Object.assign(new Error(`Google API ${res.status}：${msg || '請求失敗'}`), { status: res.status });
+    }
+    return res;
+  }
+  session(kind) { // kind: 'streetview' | 'roadmap'
+    return this.sessions[kind] ??= this.request('v1/createSession', {}, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(kind === 'roadmap'
+        ? { mapType: 'roadmap', language: 'zh-TW', region: 'TW', scale: 'scaleFactor2x', highDpi: true }
+        : { mapType: 'streetview', language: 'zh-TW', region: 'TW' }),
+    }).then(r => r.json()).then(j => j.session).catch(e => { delete this.sessions[kind]; throw e; });
+  }
+  // query: {panoId} 或 {lat,lng,radius}；找不到全景時回傳 null
+  async metadata(query, signal) {
+    const session = await this.session('streetview');
+    try { const m = await (await this.request('v1/streetview/metadata', { ...query, session }, { signal })).json(); return m.panoId ? m : null; }
+    catch (e) { if (e.status === 404) return null; throw e; }
+  }
+  async panoTile(panoId, z, x, y, signal) {
+    const session = await this.session('streetview');
+    return (await this.request(`v1/streetview/tiles/${z}/${x}/${y}`, { panoId, session }, { signal })).blob();
+  }
+  async mapTile(z, x, y) {
+    const session = await this.session('roadmap');
+    return createImageBitmap(await (await this.request(`v1/2dtiles/${z}/${x}/${y}`, { session })).blob());
+  }
+  async mapCopyright(b) {
+    const session = await this.session('roadmap');
+    return (await (await this.request('tile/v1/viewport', { ...b, session })).json()).copyright ?? '';
+  }
+}
+
+/* ───────────────────────── 4. 場景 ───────────────────────── */
+const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.xr.enabled = true;
+renderer.xr.setFramebufferScaleFactor(1.2); // 場景很輕，提高解析度讓路牌更清楚
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, 1, 0.05, 500);
+camera.rotation.order = 'YXZ';
+const rig = new THREE.Group();      // 玩家：相機、手把與 UI 都掛在 rig 下，轉 rig 就是轉身
+rig.add(camera); scene.add(rig);
+
+const headPos = new THREE.Vector3(), headDir = new THREE.Vector3();
+function headYawLocal() {           // 頭在 rig 座標中的 yaw（弧度）
+  headDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  if (Math.hypot(headDir.x, headDir.z) < 0.05) return 0;
+  return Math.atan2(-headDir.x, -headDir.z);
+}
+let needPlace = 0, wantHeading = 0;  // needPlace：剛進 VR 時等頭部姿態穩定再擺面板
+function faceHeading(deg) { wantHeading = deg; rig.rotation.y = -rad(deg) - headYawLocal(); rig.updateMatrixWorld(true); }
+
+/* ───────────────────────── 5. 360° 全景 ─────────────────────────
+   世界座標：−Z = 北、+X = 東。用片段著色器逐像素換算等距柱狀投影，
+   所以球面不會有三角形造成的扭曲，heading／tilt／roll 也只是一個旋轉矩陣。 */
+class PanoSphere {
+  constructor() {
+    const blank = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1); blank.needsUpdate = true;
+    this.blank = blank;
+    this.u = { uLo: { value: blank }, uHi: { value: blank }, uInv: { value: new THREE.Matrix3() }, uFade: { value: 1 } };
+    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.ShaderMaterial({
+      uniforms: this.u, side: THREE.BackSide, depthWrite: false, depthTest: false, toneMapped: false,
+      vertexShader: 'varying vec3 vDir; void main(){ vDir=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+      fragmentShader: `
+        varying vec3 vDir; uniform sampler2D uLo,uHi; uniform mat3 uInv; uniform float uFade;
+        void main(){
+          vec3 d=normalize(uInv*vDir);
+          vec2 uv=vec2(0.5+atan(d.x,-d.z)/6.283185307, 0.5-asin(clamp(d.y,-1.0,1.0))/3.141592654);
+          vec4 lo=texture2D(uLo,uv), hi=texture2D(uHi,uv);
+          gl_FragColor=vec4(mix(lo.rgb,hi.rgb,hi.a)*uFade,1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = -10;
+    this.queue = []; this.fadeTo = 1; this.abort = null;
+    scene.add(this.mesh);
+  }
+  orient(heading = 0, tilt = 90, roll = 0) {
+    const m = new THREE.Matrix4().makeRotationY(-rad(heading))
+      .multiply(new THREE.Matrix4().makeRotationX(rad(tilt - 90)))
+      .multiply(new THREE.Matrix4().makeRotationZ(-rad(roll)));
+    this.u.uInv.value.setFromMatrix4(m.transpose());
+  }
+  setTex(slot, tex) { const old = this.u[slot].value; this.u[slot].value = tex ?? this.blank; if (old !== this.blank && old !== tex) old.dispose(); }
+  cancel() { this.abort?.abort(); this.queue.forEach(q => q.bmp.close()); this.queue = []; }
+  showCanvas(canvas, heading = 0) { this.cancel(); this.setTex('uHi', null); this.setTex('uLo', canvasTex(canvas)); this.orient(heading); }
+
+  async load(api, meta, wantZoom, levelHorizon, firstHeading) {
+    this.cancel();
+    const { signal } = this.abort = new AbortController();
+    const T = meta.tileWidth || 512, ratio = meta.imageHeight / meta.imageWidth;
+    const maxZ = Math.max(0, Math.ceil(Math.log2(meta.imageWidth / T)));
+
+    // z=0 整張縮圖：當立即預覽，同時量出右側留黑，藉此確認每一層的實際內容寬度
+    const bmp0 = await createImageBitmap(await api.panoTile(meta.panoId, 0, 0, 0, signal));
+    if (signal.aborted) return;
+    const probe = document.createElement('canvas'); probe.width = bmp0.width; probe.height = bmp0.height;
+    const pc = probe.getContext('2d', { willReadFrequently: true }); pc.drawImage(bmp0, 0, 0); bmp0.close();
+    let base = Math.min(probe.width, meta.imageWidth / 2 ** maxZ);
+    if (probe.width - base > 16) {
+      const px = pc.getImageData(Math.ceil(base) + 6, 40, probe.width - Math.ceil(base) - 8, 120).data;
+      let peak = 0; for (let i = 0; i < px.length; i += 4) peak = Math.max(peak, px[i], px[i + 1], px[i + 2]);
+      if (peak > 40) base = probe.width; // 右側有畫面 → 內容其實填滿整張圖磚
+    }
+    const lo = document.createElement('canvas'); lo.width = Math.round(base); lo.height = Math.round(base * ratio);
+    lo.getContext('2d').drawImage(probe, 0, 0);
+
+    let z = Math.min(wantZoom, maxZ);
+    while (z > 0 && base * 2 ** z > Math.min(8192, renderer.capabilities.maxTextureSize)) z--;
+    const W = Math.round(base * 2 ** z), H = Math.round(W * ratio);
+    const hi = new THREE.DataTexture(null, W, H); // 只配置 GPU 記憶體，圖磚到了再逐張貼上
+    hi.colorSpace = THREE.SRGBColorSpace; hi.minFilter = hi.magFilter = THREE.LinearFilter;
+    hi.wrapS = THREE.RepeatWrapping; hi.generateMipmaps = false; hi.flipY = false;
+    hi.source.dataReady = false; hi.needsUpdate = true;
+    renderer.initTexture(hi);
+    this.setTex('uHi', hi); this.setTex('uLo', canvasTex(lo));
+    this.orient(meta.heading, levelHorizon ? meta.tilt : 90, levelHorizon ? meta.roll : 0);
+
+    // 先載入視線附近的圖磚
+    const jobs = [], cols = Math.ceil(W / T), rows = Math.ceil(H / T);
+    const viewU = 0.5 + (((firstHeading - (meta.heading ?? 0)) % 360 + 540) % 360 - 180) / 360;
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      let du = Math.abs((x + .5) * T / W - viewU); du = Math.min(du, 1 - du);
+      jobs.push({ x, y, p: du * 2 + Math.abs((y + .5) * T / H - .5) * 3 });
+    }
+    jobs.sort((a, b) => a.p - b.p);
+    let next = 0, failed = 0;
+    const worker = async () => {
+      while (next < jobs.length && !signal.aborted) {
+        const { x, y } = jobs[next++];
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const blob = await api.panoTile(meta.panoId, z, x, y, signal);
+            const bmp = await createImageBitmap(blob, 0, 0, Math.min(T, W - x * T), Math.min(T, H - y * T), { premultiplyAlpha: 'none' });
+            if (signal.aborted) { bmp.close(); return; }
+            this.queue.push({ bmp, hi, at: new THREE.Vector2(x * T, y * T) });
+            break;
+          } catch (e) {
+            if (signal.aborted) return;
+            if (attempt >= 1) { failed++; break; }
+            await new Promise(r => setTimeout(r, 400));
+          }
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: CONFIG.maxParallel }, worker));
+    if (!signal.aborted && failed) toast(`有 ${failed} 張圖磚載入失敗，部分畫面會較模糊`);
+  }
+  update(dt) {
+    camera.getWorldPosition(this.mesh.position); // 球心跟著頭，影像視為無限遠
+    const f = this.u.uFade; f.value += clamp(this.fadeTo - f.value, -dt * 5, dt * 3);
+    for (let i = 0; i < CONFIG.uploadsPerFrame && this.queue.length; i++) {
+      const { bmp, hi, at } = this.queue.shift();
+      if (hi === this.u.uHi.value) {
+        const t = new THREE.Texture(bmp); t.flipY = false; t.generateMipmaps = false; t.colorSpace = THREE.SRGBColorSpace;
+        renderer.copyTextureToTexture(t, hi, null, at); t.dispose();
+      }
+      bmp.close();
+    }
+  }
+}
+function canvasTex(c) {
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.flipY = false;
+  t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; t.wrapS = THREE.RepeatWrapping; return t;
+}
+function demoPano(title) { // 示範模式：程式畫出的全景，附方位標示
+  const c = document.createElement('canvas'); c.width = 4096; c.height = 2048; const g = c.getContext('2d');
+  let gr = g.createLinearGradient(0, 0, 0, 1024); gr.addColorStop(0, '#2f6f9f'); gr.addColorStop(1, '#dfe9dc'); g.fillStyle = gr; g.fillRect(0, 0, 4096, 1024);
+  gr = g.createLinearGradient(0, 1024, 0, 2048); gr.addColorStop(0, '#7f9a63'); gr.addColorStop(1, '#3e5237'); g.fillStyle = gr; g.fillRect(0, 1024, 4096, 1024);
+  g.fillStyle = '#5b7f74'; g.beginPath(); g.moveTo(0, 1026);
+  for (let x = 0; x <= 4096; x += 16) { const a = x / 4096 * Math.PI * 2; g.lineTo(x, 975 - 45 * Math.sin(a * 3) - 28 * Math.sin(a * 7 + 1)); }
+  g.lineTo(4096, 1026); g.fill();
+  g.strokeStyle = '#ffffff55'; g.lineWidth = 2;
+  for (let i = 0; i < 24; i++) { g.beginPath(); g.moveTo(i * 4096 / 24, 1024); g.lineTo(i * 4096 / 24, 2048); g.stroke(); }
+  g.textAlign = 'center'; g.fillStyle = '#10211c'; 
+  ['南', '西', '北', '東'].forEach((d, i) => { g.font = '700 96px system-ui,sans-serif'; const x = i * 1024;
+    for (const xx of i ? [x] : [0, 4096]) g.fillText(d, xx, 860); });
+  g.font = '600 46px system-ui,sans-serif'; g.fillText(title, 2048, 1130);
+  return c;
+}
+const pano = new PanoSphere();
+
+/* ───────────────────────── 6. VR 內的 UI（畫在 canvas 上的面板） ─────────────────────────
+   沉浸式 VR 看不到 DOM，所以 Leaflet 之類的網頁元件不能直接用；
+   地圖改畫到 canvas 再貼成面板，手把射線命中的 UV 就是地圖像素。 */
+const C = { bg: '#10211cf2', card: '#1c332c', text: '#f6f4ea', dim: '#b4c2ba', sign: '#ffc83d', ink: '#10211c', guess: '#e4502e', answer: '#0f8a62' };
+const FONT = 'system-ui,"Noto Sans TC","Noto Sans CJK TC",sans-serif';
+class Panel {
+  constructor(w, h, meters) {
+    this.w = w; this.h = h; this.meters = meters; this.hh = meters * h / w;
+    this.canvas = document.createElement('canvas'); this.canvas.width = w; this.canvas.height = h;
+    this.g = this.canvas.getContext('2d'); this.tex = new THREE.CanvasTexture(this.canvas);
+    this.tex.colorSpace = THREE.SRGBColorSpace; this.tex.generateMipmaps = false; this.tex.minFilter = THREE.LinearFilter;
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(meters, this.hh), new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, toneMapped: false }));
+    this.mesh.renderOrder = 10; this.mesh.userData.ui = this;
+    this.regions = []; this.hover = null; this.dirty = true;
+    rig.add(this.mesh);
+  }
+  refresh() { if (!this.dirty || !this.mesh.visible) return; this.dirty = false; this.regions = []; this.g.clearRect(0, 0, this.w, this.h); this.draw(this.g); this.tex.needsUpdate = true; }
+  text(s, x, y, size, color = C.text, align = 'left', weight = 600, max) { const g = this.g; g.font = `${weight} ${size}px ${FONT}`; g.fillStyle = color; g.textAlign = align; g.textBaseline = 'middle'; g.fillText(s, x, y, max); }
+  box(x, y, w, h, r, fill) { const g = this.g; g.beginPath(); g.roundRect(x, y, w, h, r); g.fillStyle = fill; g.fill(); }
+  button(label, x, y, w, h, action, { primary = false, disabled = false, size = 32 } = {}) {
+    const id = label + x, hot = this.hover === id && !disabled;
+    this.box(x, y, w, h, 14, disabled ? '#24382f' : primary ? (hot ? '#ffe08a' : C.sign) : (hot ? '#46695d' : '#2c4a40'));
+    this.text(label, x + w / 2, y + h / 2 + 2, size, disabled ? '#7d8f86' : primary ? C.ink : C.text, 'center', 700, w - 12);
+    if (!disabled) this.regions.push({ id, x, y, w, h, action });
+  }
+  at(px, py) { return this.regions.find(r => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h); }
+  move(px, py) { const id = this.at(px, py)?.id ?? null; if (id !== this.hover) { this.hover = id; this.dirty = true; } }
+  leave() { if (this.hover) { this.hover = null; this.dirty = true; } }
+  down(px, py, p) { p.region = this.at(px, py) ?? null; }
+  up(px, py, p) { const r = p.region; p.region = null; if (r && this.at(px, py)?.id === r.id) { p.pulse?.(); r.action(); } }
+}
+
+const mercY = lat => .5 - Math.log(Math.tan(Math.PI / 4 + rad(clamp(lat, -85.05, 85.05)) / 2)) / (2 * Math.PI);
+const toMerc = l => ({ x: (l.lng + 180) / 360, y: mercY(l.lat) });
+const fromMerc = (x, y) => ({ lng: (((x % 1) + 1) % 1) * 360 - 180, lat: THREE.MathUtils.radToDeg(2 * Math.atan(Math.exp((.5 - y) * 2 * Math.PI)) - Math.PI / 2) });
+
+class MapPanel extends Panel {
+  constructor() {
+    super(1280, 930, 1.7);
+    this.mapH = 800; this.minZ = Math.log2(1280 / 512); this.cache = new Map(); this.copy = ''; this.err = '';
+    this.home();
+  }
+  home() { this.z = this.minZ; this.cx = .53; this.cy = .42; this.fix(); }
+  get S() { return 512 * 2 ** this.z; } // 整個世界的像素寬
+  fix() { this.z = clamp(this.z, this.minZ, 19); const half = this.mapH / 2 / this.S; this.cy = clamp(this.cy, half, 1 - half); this.cx = ((this.cx % 1) + 1) % 1; this.dirty = true; this.askCopyright(); }
+  zoomAt(dz, px = 640, py = 400) {
+    const mx = this.cx + (px - 640) / this.S, my = this.cy + (py - 400) / this.S;
+    this.z = clamp(this.z + dz, this.minZ, 19);
+    this.cx = mx - (px - 640) / this.S; this.cy = my - (py - 400) / this.S; this.fix();
+  }
+  fit(a, b) {
+    const A = toMerc(a), B = toMerc(b); let dx = B.x - A.x; if (dx > .5) dx -= 1; if (dx < -.5) dx += 1;
+    this.cx = A.x + dx / 2; this.cy = (A.y + B.y) / 2;
+    this.z = Math.min(13, Math.log2(860 / (512 * Math.max(Math.abs(dx), 1e-6))), Math.log2(480 / (512 * Math.max(Math.abs(A.y - B.y), 1e-6)))); this.fix();
+  }
+  down(px, py, p) { super.down(px, py, p); p.drag = !p.region && py < this.mapH && game.phase !== 'end' ? { px, py, cx: this.cx, cy: this.cy, moved: false } : null; }
+  move(px, py, p) {
+    super.move(px, py);
+    const d = p.drag; if (!d) return;
+    if (!d.moved && Math.hypot(px - d.px, py - d.py) > (p.xr ? 24 : 6)) d.moved = true; // 小抖動仍算點選
+    if (d.moved) { this.cx = d.cx - (px - d.px) / this.S; this.cy = d.cy - (py - d.py) / this.S; this.fix(); }
+  }
+  up(px, py, p) {
+    super.up(px, py, p);
+    const d = p.drag; p.drag = null;
+    if (d && !d.moved && game.phase === 'guess') { game.guess = fromMerc(this.cx + (d.px - 640) / this.S, this.cy + (d.py - 400) / this.S); p.pulse?.(); this.dirty = hud.dirty = true; }
+  }
+  tile(z, x, y) {
+    const k = `${z}/${x}/${y}`; let t = this.cache.get(k);
+    if (t) { this.cache.delete(k); this.cache.set(k, t); return t.bmp; }
+    t = { bmp: null }; this.cache.set(k, t);
+    if (this.cache.size > 240) { const [ok, o] = this.cache.entries().next().value; o.bmp?.close(); this.cache.delete(ok); }
+    game.api.mapTile(z, x, y).then(b => { if (this.cache.get(k) !== t) return b.close(); t.bmp = b; this.err = ''; this.dirty = true; })
+      .catch(e => { this.err = e.message; this.dirty = true; setTimeout(() => { if (this.cache.get(k) === t) { this.cache.delete(k); this.dirty = true; } }, 8000); });
+    return null;
+  }
+  askCopyright() {
+    if (!game?.api) return;
+    clearTimeout(this.ct); this.ct = setTimeout(async () => {
+      const a = fromMerc(0, this.cy - 400 / this.S), b = fromMerc(0, this.cy + 400 / this.S), half = 640 / this.S;
+      const wide = half >= .499;
+      try { this.copy = await game.api.mapCopyright({ zoom: Math.round(this.z), north: a.lat, south: b.lat, west: wide ? -180 : fromMerc(this.cx - half, 0).lng, east: wide ? 180 : fromMerc(this.cx + half, 0).lng }); this.dirty = true; } catch {}
+    }, 700);
+  }
+  drawGoogle(g) {
+    const zi = clamp(Math.round(this.z), 0, 19), n = 2 ** zi, size = this.S / n;
+    const x0 = Math.floor((this.cx - 640 / this.S) * n), x1 = Math.floor((this.cx + 640 / this.S) * n);
+    const y0 = Math.max(0, Math.floor((this.cy - 400 / this.S) * n)), y1 = Math.min(n - 1, Math.floor((this.cy + 400 / this.S) * n));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const wx = ((x % n) + n) % n, dx = (x / n - this.cx) * this.S + 640, dy = (y / n - this.cy) * this.S + 400;
+      const b = this.tile(zi, wx, y);
+      if (b) { g.drawImage(b, dx, dy, size + .6, size + .6); continue; }
+      for (let up = 1; up <= Math.min(4, zi); up++) { // 還沒載到：先用上層圖磚放大頂著
+        const f = 2 ** up, p = this.cache.get(`${zi - up}/${wx >> up}/${y >> up}`)?.bmp;
+        if (p) { const s = p.width / f; g.drawImage(p, (wx % f) * s, (y % f) * s, s, s, dx, dy, size + .6, size + .6); break; }
+      }
+    }
+    if (this.err) this.text('地圖載入失敗：' + this.err, 640, 60, 26, '#a8321f', 'center', 700, 1200);
+  }
+  drawVector(g) { // 示範模式專用底圖（Natural Earth 公有領域資料）
+    if (!vectorWorld) { loadVectorWorld(); this.text('載入地圖中…', 640, 400, 34, C.ink, 'center'); return; }
+    for (const k of [-1, 0, 1]) {
+      g.save(); g.translate((k - this.cx) * this.S + 640, -this.cy * this.S + 400); g.scale(this.S, this.S);
+      g.fillStyle = '#eef0dd'; g.fill(vectorWorld, 'evenodd'); g.strokeStyle = '#8b9a86'; g.lineWidth = 1.4 / this.S; g.stroke(vectorWorld); g.restore();
+    }
+  }
+  pin(g, l, color, label) {
+    const m = toMerc(l); let dx = m.x - this.cx; dx -= Math.round(dx);
+    const x = dx * this.S + 640, y = (m.y - this.cy) * this.S + 400;
+    g.beginPath(); g.moveTo(x, y); g.bezierCurveTo(x - 6, y - 18, x - 22, y - 26, x - 22, y - 44); g.arc(x, y - 44, 22, Math.PI, 0); g.bezierCurveTo(x + 22, y - 26, x + 6, y - 18, x, y);
+    g.fillStyle = color; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke();
+    g.beginPath(); g.arc(x, y - 44, 8, 0, 7); g.fillStyle = '#fff'; g.fill();
+    if (label) { g.font = `700 28px ${FONT}`; const w = g.measureText(label).width + 24; this.box(x - w / 2, y + 8, w, 42, 8, color); this.text(label, x, y + 30, 28, '#fff', 'center', 700); }
+    return { x, y };
+  }
+  draw(g) {
+    this.box(0, 0, this.w, this.h, 26, C.bg);
+    if (game.phase === 'end') return this.drawSummary(g);
+    g.save(); g.beginPath(); g.roundRect(0, 0, 1280, this.mapH, [26, 26, 0, 0]); g.clip();
+    g.fillStyle = '#a9ccd8'; g.fillRect(0, 0, 1280, this.mapH);
+    game.api ? this.drawGoogle(g) : this.drawVector(g);
+    if (game.result) {
+      const A = toMerc(game.guess), B = toMerc(game.answer); let ax = A.x - this.cx, dx = B.x - A.x; ax -= Math.round(ax); dx -= Math.round(dx);
+      g.setLineDash([14, 10]); g.lineWidth = 6; g.strokeStyle = C.ink; g.beginPath();
+      g.moveTo(ax * this.S + 640, (A.y - this.cy) * this.S + 400); g.lineTo((ax + dx) * this.S + 640, (B.y - this.cy) * this.S + 400); g.stroke(); g.setLineDash([]);
+      this.pin(g, game.answer, C.answer, '正確位置');
+    }
+    if (game.guess) this.pin(g, game.guess, C.guess, game.result ? '你的猜測' : '');
+    const credit = game.api ? this.copy : '示範底圖：Natural Earth';
+    if (game.api) { this.box(10, 758, 164, 34, 6, '#ffffffd9'); this.text('Google Maps', 92, 776, 24, '#3c4043', 'center', 600); }
+    if (credit) { g.font = `500 20px ${FONT}`; const w = Math.min(900, g.measureText(credit).width + 20); this.box(1270 - w, 760, w, 32, 6, '#ffffffd9'); this.text(credit, 1260, 777, 20, '#3c4043', 'right', 500, w - 20); }
+    g.restore();
+    const y = 818, h = 94;
+    this.button('－', 20, y, 94, h, () => this.zoomAt(-1), { size: 44 });
+    this.button('＋', 126, y, 94, h, () => this.zoomAt(1), { size: 44 });
+    this.button('全圖', 232, y, 120, h, () => this.home());
+    if (game.result) {
+      this.text(`誤差 ${fmtKm(game.result.km)}　${game.result.score.toLocaleString('en-US')} 分`, 380, y + 32, 36, C.sign, 'left', 700, 570);
+      this.text('答案：' + (game.answer.name || `${game.answer.lat.toFixed(3)}, ${game.answer.lng.toFixed(3)}`), 380, y + 74, 27, C.dim, 'left', 500, 570);
+      this.button(game.round >= game.total ? '看總成績' : '下一題', 970, y, 290, h, nextRound, { primary: true, size: 38 });
+    } else {
+      this.text(game.guess ? '再點一次可以改位置' : '點地圖放上圖釘，按住拖曳可平移', 380, y + h / 2, 28, C.dim, 'left', 500, 570);
+      this.button('猜測', 970, y, 290, h, submitGuess, { primary: true, disabled: !game.guess || game.phase !== 'guess', size: 38 });
+    }
+  }
+  drawSummary(g) {
+    this.text(`總分 ${game.score.toLocaleString('en-US')} / ${(game.history.length * 5000).toLocaleString('en-US')}`, 640, 90, 58, C.sign, 'center', 700);
+    const n = game.history.length, step = Math.min(110, 640 / Math.max(1, n));
+    game.history.forEach((r, i) => { const y = 190 + i * step, s = Math.min(32, step * .5);
+      this.text(`${i + 1}. ${r.name}`, 90, y, s, C.text, 'left', 600, 640); this.text(fmtKm(r.km), 960, y, s, C.dim, 'right', 500); this.text(r.score.toLocaleString('en-US') + ' 分', 1190, y, s, C.sign, 'right', 700); });
+    this.button('再玩一次', 490, 818, 300, 94, () => startGame(!game.api), { primary: true, size: 38 });
+  }
+}
+let vectorWorld = null, vectorLoading = false;
+async function loadVectorWorld() {
+  if (vectorLoading) return; vectorLoading = true;
+  try {
+    const t = await (await fetch('https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json')).json();
+    const { scale: s, translate: o } = t.transform;
+    const arcs = t.arcs.map(a => { let x = 0, y = 0; return a.map(p => { x += p[0]; y += p[1]; return toMerc({ lng: x * s[0] + o[0], lat: y * s[1] + o[1] }); }); });
+    const path = new Path2D();
+    const ring = ids => { let first = true, px = 0; // 跨越 180° 經線時把 x 接續下去，避免畫出橫線
+      ids.forEach(i => { const a = i < 0 ? [...arcs[~i]].reverse() : arcs[i]; a.forEach((p, k) => { if (k === 0 && !first) return; const x = first ? p.x : p.x - Math.round(p.x - px); first ? path.moveTo(x, p.y) : path.lineTo(x, p.y); first = false; px = x; }); }); path.closePath(); };
+    for (const c of t.objects.countries.geometries) (c.type === 'Polygon' ? [c.arcs] : c.arcs ?? []).forEach(poly => poly.forEach(ring));
+    vectorWorld = path;
+  } catch { toast('示範底圖載入失敗，請檢查網路'); setTimeout(() => { vectorLoading = false; mapPanel.dirty = true; }, 5000); }
+  mapPanel.dirty = true;
+}
+
+class Hud extends Panel {
+  constructor() {
+    super(1120, 220, 0.95);
+    const c = document.createElement('canvas'); c.width = c.height = 200; const g = c.getContext('2d');
+    g.translate(100, 100); g.beginPath(); g.arc(0, 0, 94, 0, 7); g.fillStyle = '#1c332c'; g.fill(); g.lineWidth = 5; g.strokeStyle = '#46695d'; g.stroke();
+    g.font = `700 34px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    ['N', 'E', 'S', 'W'].forEach((d, i) => { const a = i * Math.PI / 2; g.fillStyle = i ? C.dim : C.sign; g.fillText(d, Math.sin(a) * 68, -Math.cos(a) * 68); });
+    g.fillStyle = C.guess; g.beginPath(); g.moveTo(0, -46); g.lineTo(13, 0); g.lineTo(-13, 0); g.fill(); g.fillStyle = C.text; g.beginPath(); g.moveTo(0, 46); g.lineTo(13, 0); g.lineTo(-13, 0); g.fill();
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    this.dial = new THREE.Mesh(new THREE.CircleGeometry(.078, 40), new THREE.MeshBasicMaterial({ map: t, transparent: true, toneMapped: false }));
+    this.dial.position.set(-.475 + .093, 0, .002); this.dial.renderOrder = 11; this.mesh.add(this.dial);
+  }
+  draw(g) {
+    this.box(0, 0, this.w, this.h, 26, C.bg);
+    const head = game.message || (game.phase === 'end' ? '本局結束' : `第 ${game.round} / ${game.total} 題　總分 ${game.score.toLocaleString('en-US')}`);
+    this.text(head, 226, 38, 32, game.message ? C.sign : C.text, 'left', 700, 870);
+    const y = 68, h = 92;
+    if (game.phase === 'result') this.button(game.round >= game.total ? '看總成績' : '下一題', 226, y, 270, h, nextRound, { primary: true });
+    else if (game.phase === 'end') this.button('再玩一次', 226, y, 270, h, () => startGame(!game.api), { primary: true });
+    else if (game.phase === 'error') this.button('重試', 226, y, 270, h, nextRound, { primary: true });
+    else this.button(mapPanel.mesh.visible ? '收起地圖' : '開啟地圖', 226, y, 270, h, toggleMap, { primary: true });
+    this.button('重新置中', 510, y, 230, h, recenter);
+    if (renderer.xr.isPresenting) this.button('離開 VR', 754, y, 220, h, () => renderer.xr.getSession()?.end());
+    if (game.trail.length) this.button('回上一點', renderer.xr.isPresenting ? 986 : 754, y, renderer.xr.isPresenting ? 122 : 220, h, Moving.back, { size: 26 });
+    this.text(game.meta ? `Google Maps　${game.meta.copyright ?? ''}　影像問題可在網頁右上角回報` : '示範模式：未使用 Google 影像', 226, 190, 21, C.dim, 'left', 500, 870);
+  }
+}
+
+/* ───────────────────────── 7. 移動（Moving）擴充點 ─────────────────────────
+   metadata.links 已含鄰近節點 [{panoId, heading, text}]。
+   預設關閉（No Move）；勾選「移動功能」才會產生地面箭頭。答案固定為起點，不隨移動改變。 */
+const Moving = {
+  enabled: false, group: new THREE.Group(),
+  show(links = []) {
+    this.group.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); }); this.group.clear();
+    if (!this.enabled || game.phase === 'end') return;
+    const s = new THREE.Shape([[0, .42], [.38, 0], [.38, -.16], [0, .24], [-.38, -.16], [-.38, 0]].map(p => new THREE.Vector2(...p)));
+    for (const link of links) {
+      const m = new THREE.Mesh(new THREE.ShapeGeometry(s), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: .8, side: THREE.DoubleSide, toneMapped: false }));
+      const a = rad(link.heading);
+      m.rotation.set(-Math.PI / 2, 0, -a, 'XYZ'); m.position.set(Math.sin(a) * 2.6, .05, -Math.cos(a) * 2.6); m.renderOrder = 5;
+      m.userData.ui = { move: () => m.material.color.set(C.sign), leave: () => m.material.color.set('#fff'), down: (x, y, p) => { p.arrow = m; }, up: (x, y, p) => { if (p.arrow === m) Moving.go(link.panoId); p.arrow = null; } };
+      this.group.add(m);
+    }
+  },
+  async go(panoId, back = false) {
+    if (game.busy) return; game.busy = true; const from = game.meta?.panoId, token = game.token;
+    try {
+      const meta = await game.api.metadata({ panoId }); if (token !== game.token) return;
+      if (!meta) return toast('這個方向目前沒有可用的街景');
+      if (!back) game.trail.push(from);
+      await applyPano(meta, null, token);
+    } catch (e) { toast(e.message); } finally { game.busy = false; hud.dirty = true; }
+  },
+  back: () => { const id = game.trail.pop(); if (id) Moving.go(id, true); },
+};
+scene.add(Moving.group);
+
+/* ───────────────────────── 8. 遊戲流程 ───────────────────────── */
+// phase: setup → loading → guess → result → … → end
+const game = { phase: 'setup', api: null, set: SETS.world, scale: 1, deck: [], round: 0, total: 5, score: 0, history: [], guess: null, answer: null, result: null, meta: null, message: '', trail: [], token: 0, busy: false, zoom: 4, level: true };
+const mapPanel = new MapPanel(), hud = new Hud();
+mapPanel.mesh.visible = hud.mesh.visible = false;
+
+function startGame(demo) {
+  let set;
+  try { set = currentSet(); } catch (e) { toast('題庫錯誤：' + e.message); return false; }
+  const key = $('key').value.trim();
+  store.set('vrg.key', $('remember').checked && key ? key : null);
+  if (demo) game.api = null;
+  else if (game.api?.key !== key) { game.api = new GoogleTiles(key); mapPanel.cache.clear(); mapPanel.copy = ''; }
+  game.zoom = Number($('quality').value); game.level = $('level').checked; Moving.enabled = $('moving').checked && !demo;
+  const deck = [...set.locations]; for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+  Object.assign(game, { set, scale: setScale(set), deck, round: 0, total: Math.min(Number($('rounds').value), deck.length), score: 0, history: [] });
+  document.activeElement?.blur();
+  $('setup').hidden = true; $('bar').hidden = false; hud.mesh.visible = true;
+  nextRound(); return true;
+}
+async function nextRound() {
+  if (game.phase === 'loading') return;
+  if (game.round >= game.total && game.round > 0) { game.phase = 'end'; game.message = ''; Moving.show(); showMap(true); hud.dirty = true; return; }
+  const token = ++game.token; let loc;
+  Object.assign(game, { phase: 'loading', round: game.round + 1, guess: null, answer: null, result: null, meta: null, trail: [], busy: false, message: '載入街景中…' });
+  $('report').hidden = true; Moving.show(); showMap(false); mapPanel.home(); hud.dirty = true; pano.fadeTo = 0;
+  try {
+    for (;;) {
+      loc = game.deck.pop();
+      if (!loc) throw new Error('題庫裡剩下的座標附近都找不到街景');
+      if (!game.api) {
+        await new Promise(r => setTimeout(r, 250)); if (token !== game.token) return;
+        pano.showCanvas(demoPano('示範場景：' + (loc.name || '自訂座標'))); game.answer = { ...loc }; faceHeading(loc.heading ?? 0); break;
+      }
+      let meta = loc.panoId ? await game.api.metadata({ panoId: loc.panoId }) : null;
+      meta ??= await game.api.metadata({ lat: loc.lat, lng: loc.lng, radius: CONFIG.searchRadius });
+      if (token !== game.token) return;
+      if (!meta) continue; // 附近沒街景 → 換下一個備用座標
+      const area = (meta.addressComponents ?? []).filter(a => a.types?.some(t => ['locality', 'administrative_area_level_1', 'country'].includes(t))).map(a => a.longName);
+      game.answer = { lat: meta.lat, lng: meta.lng, name: loc.name || area.reverse().join(' ') };
+      await applyPano(meta, loc.heading ?? meta.heading ?? 0, token); if (token !== game.token) return;
+      break;
+    }
+    game.phase = 'guess'; game.message = '';
+  } catch (e) {
+    if (token !== game.token) return;
+    if (loc) game.deck.push(loc);
+    game.round--; game.phase = 'error'; game.message = e.message; toast(e.message);
+  }
+  pano.fadeTo = 1; hud.dirty = mapPanel.dirty = true;
+}
+// 顯示一個全景；faceDeg 為 null 時保留玩家目前方向（移動用）
+function applyPano(meta, faceDeg, token) {
+  return new Promise((resolve, reject) => {
+    const face = faceDeg ?? viewHeading();
+    const before = pano.u.uLo.value;
+    const job = pano.load(game.api, meta, game.zoom, game.level, face);
+    let failed = false; job.catch(e => { failed = true; reject(e); });
+    const wait = () => { // 預覽圖一貼上就開始玩，高解析圖磚在背景補齊
+      if (failed) return; if (token !== game.token) return resolve();
+      if (pano.u.uLo.value === before) return setTimeout(wait, 30);
+      game.meta = meta; if (faceDeg != null) faceHeading(faceDeg);
+      const a = $('report'); a.hidden = !meta.reportProblemLink; if (meta.reportProblemLink) a.href = meta.reportProblemLink;
+      Moving.show(meta.links); hud.dirty = true; resolve();
+    };
+    job.then(wait, () => {}); wait();
+  });
+}
+function submitGuess() {
+  if (game.phase !== 'guess' || !game.guess) return;
+  const km = distanceKm(game.guess, game.answer), score = scoreFor(km, game.scale);
+  game.result = { km, score }; game.score += score; game.phase = 'result';
+  game.history.push({ km, score, name: game.answer.name || `${game.answer.lat.toFixed(3)}, ${game.answer.lng.toFixed(3)}` });
+  mapPanel.fit(game.guess, game.answer); showMap(true, true); hud.dirty = true;
+}
+function showMap(v, keep) { const was = mapPanel.mesh.visible; mapPanel.mesh.visible = v; mapPanel.dirty = hud.dirty = true; if (v && !(keep && was)) placeMap(); }
+function toggleMap() { if (['guess', 'result', 'end'].includes(game.phase)) showMap(!mapPanel.mesh.visible); }
+function openSetup() {
+  game.token++; pano.cancel(); game.phase = 'setup'; game.message = ''; game.meta = null; Moving.show();
+  mapPanel.mesh.visible = hud.mesh.visible = false; pano.showCanvas(demoPano('')); pano.fadeTo = 1; $('setup').hidden = false; $('bar').hidden = true; $('report').hidden = true;
+}
+
+/* ───────────────────────── 9. 面板擺放 ───────────────────────── */
+let hudYaw = 0, hudMoving = false, lastHeading = 0;
+const v3 = new THREE.Vector3();
+function putAt(mesh, yaw, dist, dy) { // 放在玩家前方並面向頭部（rig 座標）
+  mesh.scale.setScalar(1);
+  mesh.position.set(camera.position.x - Math.sin(yaw) * dist, camera.position.y + dy, camera.position.z - Math.cos(yaw) * dist);
+  rig.updateMatrixWorld(); mesh.lookAt(camera.getWorldPosition(v3));
+}
+function placeMap() { if (renderer.xr.isPresenting) putAt(mapPanel.mesh, headYawLocal(), 1.5, -.02); }
+function recenter() { hudYaw = headYawLocal(); putAt(hud.mesh, hudYaw, .95, -.68); if (mapPanel.mesh.visible) placeMap(); }
+function layout(dt) {
+  if (renderer.xr.isPresenting) {
+    if (needPlace > 0 && (needPlace -= dt) <= 0) { faceHeading(wantHeading); recenter(); }
+    // 轉身超過 50° 時，底部控制列慢慢跟上
+    let d = headYawLocal() - hudYaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+    if (Math.abs(d) > rad(50)) hudMoving = true; if (Math.abs(d) < rad(4)) hudMoving = false;
+    if (hudMoving) { hudYaw += d * Math.min(1, dt * 5); putAt(hud.mesh, hudYaw, .95, -.68); }
+  } else { // 平面螢幕：面板固定在畫面上
+    const t = Math.tan(rad(camera.fov / 2)), place = (p, dist, wMax, hMax, yFrac) => {
+      const H = 2 * dist * t, W = H * camera.aspect, s = Math.min(W * wMax / p.meters, H * hMax / p.hh);
+      p.mesh.scale.setScalar(s); p.mesh.position.set(0, yFrac(H, p.hh * s), -dist).applyQuaternion(camera.quaternion).add(camera.position); p.mesh.quaternion.copy(camera.quaternion);
+    };
+    place(hud, 1, .96, .17, (H, h) => -H / 2 + h / 2 + H * .015);
+    place(mapPanel, 1.2, .96, .68, H => H * .05);
+  }
+  if (needPlace <= 0) lastHeading = viewHeading();
+  hud.dial.rotation.z = rad(viewHeading());
+}
+function viewHeading() { camera.getWorldDirection(headDir); return (THREE.MathUtils.radToDeg(Math.atan2(headDir.x, -headDir.z)) + 360) % 360; }
+
+/* ───────────────────────── 10. 輸入：手把射線、滑鼠、觸控 ───────────────────────── */
+const ray = new THREE.Raycaster();
+function targets() { return [mapPanel.mesh, hud.mesh, ...Moving.group.children].filter(m => m.visible); }
+function cast(p) {
+  const list = ray.intersectObjects(targets(), false); const h = list[0]; const ui = h?.object.userData.ui ?? null;
+  if (p.ui && p.ui !== ui) p.ui.leave?.();
+  p.ui = ui; p.point = h?.point ?? null; p.dist = h?.distance ?? 0;
+  if (ui) { p.px = h.uv ? h.uv.x * (ui.w ?? 1) : 0; p.py = h.uv ? (1 - h.uv.y) * (ui.h ?? 1) : 0; ui.move(p.px, p.py, p); }
+}
+const press = p => { p.owner = p.ui; p.ui?.down(p.px, p.py, p); };
+const release = p => { if (p.owner && p.owner === p.ui) p.ui.up(p.px, p.py, p); p.owner = p.region = p.drag = p.arrow = null; };
+
+const xrPointers = [0, 1].map(i => {
+  const ctrl = renderer.xr.getController(i), p = { xr: true, ctrl, src: null, prev: [], snap: false };
+  p.line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: '#ffc83d', transparent: true, opacity: .85, toneMapped: false }));
+  p.line.renderOrder = 15; p.line.frustumCulled = false; ctrl.add(p.line);
+  p.grip = new THREE.Mesh(new THREE.CapsuleGeometry(.014, .07, 4, 10).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#dfe5df', toneMapped: false })); p.grip.position.z = .04; ctrl.add(p.grip);
+  p.dot = new THREE.Mesh(new THREE.SphereGeometry(.008, 12, 8), new THREE.MeshBasicMaterial({ color: '#ffc83d', depthTest: false, toneMapped: false })); p.dot.renderOrder = 20; p.dot.visible = false; scene.add(p.dot);
+  p.pulse = () => { try { p.src?.gamepad?.hapticActuators?.[0]?.pulse?.(.4, 25)?.catch?.(() => {}); } catch {} };
+  ctrl.addEventListener('connected', e => { p.src = e.data; p.grip.visible = !e.data.hand; });
+  ctrl.addEventListener('disconnected', () => { p.src = null; p.dot.visible = false; });
+  ctrl.addEventListener('selectstart', () => { aim(p); press(p); });
+  ctrl.addEventListener('selectend', () => { aim(p); release(p); });
+  rig.add(ctrl); return p;
+});
+function aim(p) {
+  p.ctrl.updateWorldMatrix(true, false);
+  ray.ray.origin.setFromMatrixPosition(p.ctrl.matrixWorld); ray.ray.direction.set(0, 0, -1).transformDirection(p.ctrl.matrixWorld);
+  cast(p); p.line.scale.z = p.point ? p.dist : 3; p.dot.visible = !!p.point; if (p.point) p.dot.position.copy(p.point);
+}
+function pollXR(dt) {
+  for (const p of xrPointers) {
+    if (!p.src || !p.ctrl.visible) { p.dot.visible = false; continue; }
+    aim(p);
+    const gp = p.src.gamepad; if (!gp || p.src.hand) continue;
+    const hit = i => { const now = !!gp.buttons[i]?.pressed, was = p.prev[i]; p.prev[i] = now; return now && !was; };
+    if (hit(4)) toggleMap();   // A / X
+    if (hit(5)) recenter();    // B / Y
+    const x = gp.axes[2] ?? 0, y = gp.axes[3] ?? 0;
+    if (p.ui === mapPanel && !p.owner) { if (Math.abs(y) > .2) mapPanel.zoomAt(-y * dt * 2.4, p.px, Math.min(p.py, 800)); }
+    else if (Math.abs(x) > .7 && !p.snap) { p.snap = true; rig.rotation.y -= Math.sign(x) * rad(CONFIG.snapTurnDeg); }
+    if (Math.abs(x) < .3) p.snap = false;
+  }
+}
+
+const mouse = { look: null }, view = $('view'), ndc = new THREE.Vector2();
+const aimMouse = e => { ndc.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2); rig.updateMatrixWorld(true); ray.setFromCamera(ndc, camera); cast(mouse); };
+view.addEventListener('pointerdown', e => { if (renderer.xr.isPresenting || !e.isPrimary) return; view.setPointerCapture(e.pointerId); aimMouse(e); press(mouse); if (!mouse.ui) mouse.look = { x: e.clientX, y: e.clientY }; });
+view.addEventListener('pointermove', e => {
+  if (renderer.xr.isPresenting || !e.isPrimary) return;
+  if (mouse.look) { const k = rad(camera.fov) / innerHeight; camera.rotation.y += (e.clientX - mouse.look.x) * k; camera.rotation.x = clamp(camera.rotation.x + (e.clientY - mouse.look.y) * k, -1.5, 1.5); mouse.look = { x: e.clientX, y: e.clientY }; }
+  else { aimMouse(e); view.style.cursor = mouse.ui ? 'pointer' : 'grab'; }
+});
+view.addEventListener('pointerup', e => { if (renderer.xr.isPresenting || !e.isPrimary) return; if (!mouse.look) aimMouse(e); release(mouse); mouse.look = null; });
+view.addEventListener('pointercancel', () => { mouse.owner = mouse.drag = mouse.region = mouse.look = null; });
+view.addEventListener('wheel', e => { e.preventDefault(); if (mouse.ui === mapPanel) mapPanel.zoomAt(-e.deltaY / 300, mouse.px, Math.min(mouse.py, 800)); else { camera.fov = clamp(camera.fov + e.deltaY / 30, 25, 95); camera.updateProjectionMatrix(); } }, { passive: false });
+addEventListener('keydown', e => { if (game.phase === 'setup' || e.target.closest?.('input,textarea,select,button,a')) return; if (e.key === 'm' || e.key === 'M') toggleMap(); if (e.key === ' ') { e.preventDefault(); game.phase === 'result' ? nextRound() : submitGuess(); } });
+
+/* ───────────────────────── 11. WebXR 進入／離開 ───────────────────────── */
+let xrOK = false;
+async function enterVR() {
+  document.activeElement?.blur(); // 避免之後按空白鍵又觸發這顆按鈕
+  if (!xrOK) return toast('這個瀏覽器不支援沉浸式 VR，請用 Quest 瀏覽器以 HTTPS 開啟');
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] });
+    await renderer.xr.setSession(session);
+    if (game.phase === 'setup' && !startGame(!$('key').value.trim())) session.end();
+  } catch (e) { toast('無法進入 VR：' + e.message); }
+}
+renderer.xr.addEventListener('sessionstart', () => { wantHeading = viewHeading(); camera.rotation.set(0, 0, 0); needPlace = .4; hud.dirty = true; renderer.xr.setFoveation?.(0);
+  setTimeout(() => renderer.xr.getReferenceSpace()?.addEventListener?.('reset', () => { wantHeading = lastHeading; needPlace = .1; }), 0); });
+renderer.xr.addEventListener('sessionend', () => { const h = viewHeading(); camera.position.set(0, 1.6, 0); camera.rotation.set(0, 0, 0); camera.scale.set(1, 1, 1); camera.fov = 75; rig.rotation.y = -rad(h); hud.dirty = mapPanel.dirty = true; xrPointers.forEach(p => { p.dot.visible = false; }); resize(); });
+(async () => {
+  try { xrOK = !!(await navigator.xr?.isSessionSupported('immersive-vr')); } catch {}
+  $('xrNote').textContent = xrOK ? '' : '目前的瀏覽器不支援 VR；可以先在螢幕上測試，再用 Quest 開啟。';
+  $('setupVR').disabled = $('gameVR').disabled = !xrOK;
+})();
+
+/* ───────────────────────── 12. 設定頁 ───────────────────────── */
+let toastT; function toast(m) { const t = $('toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 6000); }
+function currentSet() { const v = $('set').value; if (v !== 'custom') return SETS[v]; const raw = $('json').value; const s = normalizeSet(JSON.parse(raw)); store.set('vrg.json', raw); return s; }
+function syncSets(sel) { $('set').innerHTML = ''; for (const [k, s] of Object.entries(SETS)) $('set').add(new Option(s.name, k)); $('set').add(new Option('自訂 JSON…', 'custom')); $('set').value = sel; $('customBox').hidden = sel !== 'custom'; }
+function checkJson() { if (!$('json').value.trim()) return; try { const s = normalizeSet(JSON.parse($('json').value)); $('jsonInfo').textContent = `讀到 ${s.locations.length} 個座標，計分尺度約 ${Math.round(setScale(s))} 公里`; } catch (e) { $('jsonInfo').textContent = '格式有誤：' + e.message; } }
+$('set').onchange = () => { $('customBox').hidden = $('set').value !== 'custom'; };
+$('json').oninput = checkJson;
+$('file').onchange = async e => { const f = e.target.files[0]; if (f) { $('json').value = await f.text(); checkJson(); } };
+$('showKey').onchange = e => { $('key').type = e.target.checked ? 'text' : 'password'; };
+$('setupVR').onclick = $('gameVR').onclick = enterVR;
+$('startFlat').onclick = () => startGame(!$('key').value.trim());
+$('toSetup').onclick = openSetup;
+$('testKey').onclick = async () => {
+  const key = $('key').value.trim(), ul = $('diag'); ul.innerHTML = ''; if (!key) return toast('請先填入金鑰');
+  const api = new GoogleTiles(key), line = (ok, s) => { const li = document.createElement('li'); li.className = ok ? 'ok' : 'no'; li.textContent = (ok ? '通過　' : '失敗　') + s; ul.append(li); };
+  const step = async (name, fn) => { try { const r = await fn(); line(true, name); return r; } catch (e) { line(false, `${name}：${e.message}`); throw e; } };
+  $('testKey').disabled = true;
+  try {
+    await step('建立街景 session', () => api.session('streetview'));
+    const m = await step('以座標查詢街景', async () => { const r = await api.metadata({ lat: 48.853, lng: 2.37, radius: 1500 }); if (!r) throw new Error('找不到街景'); return r; });
+    await step('下載街景圖磚', async () => createImageBitmap(await api.panoTile(m.panoId, 0, 0, 0)));
+    await step('下載 2D 地圖圖磚', () => api.mapTile(0, 0, 0));
+  } catch {} finally { $('testKey').disabled = false; }
+};
+// 免在頭盔裡打字：網址可帶 #key=金鑰（不會送到伺服器，讀取後立刻從網址列移除）
+const hashKey = new URLSearchParams(location.hash.slice(1)).get('key');
+if (hashKey) history.replaceState(null, '', location.pathname + location.search);
+$('key').value = hashKey ?? store.get('vrg.key') ?? '';
+if (hashKey) store.set('vrg.key', hashKey);
+$('json').value = store.get('vrg.json') ?? ''; checkJson(); syncSets('world');
+// ?set=romania.json：載入與 index.html 放在一起的題庫檔
+const setUrl = new URLSearchParams(location.search).get('set');
+if (setUrl) (async () => { try { const u = new URL(setUrl, location.href); if (u.origin !== location.origin) throw new Error('只接受同網站的檔案'); const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status); SETS.url = normalizeSet(await r.json(), setUrl); syncSets('url'); } catch (e) { toast(`題庫 ${setUrl} 載入失敗：${e.message}`); } })();
+
+/* ───────────────────────── 13. 主迴圈 ───────────────────────── */
+function resize() { if (renderer.xr.isPresenting) return; renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize);
+camera.position.set(0, 1.6, 0); resize(); pano.showCanvas(demoPano(''));
+const clock = { t: performance.now() };
+renderer.setAnimationLoop(now => {
+  const dt = Math.min(.1, (now - clock.t) / 1000 || 0); clock.t = now;
+  if (game.phase === 'setup' && !renderer.xr.isPresenting) rig.rotation.y -= dt * .03;
+  layout(dt); if (renderer.xr.isPresenting) pollXR(dt);
+  pano.update(dt); mapPanel.refresh(); hud.refresh();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
